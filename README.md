@@ -1,4 +1,6 @@
-# UA-DETRAC YOLO baseline
+# UA-DETRAC vehicle detection with YOLO26
+
+Vehicle detection on UA-DETRAC with Ultralytics YOLO26, comparing stock model sizes with DINOv3 and DINOv3-ConvNeXt backbones. Best result: **YOLO26-S + DINOv3-ConvNeXt scores 0.562 mAP50-95 at 26.7 ms/img**, versus 0.442 for stock YOLO26-L. See [Results](#results).
 
 Five parts, run in order. Put all the files in the same folder.
 
@@ -12,6 +14,73 @@ Five parts, run in order. Put all the files in the same folder.
 | Cloud (GCP) | `gcp/` | Runs parts 2–5 as Vertex AI jobs on an NVIDIA L4, registers models in the Vertex AI Model Registry, serves the student on Cloud Run — see [Deploy on Google Cloud](#deploy-on-google-cloud) |
 
 `common.py` holds the shared XML parser and class list.
+
+## Results
+
+Seven models, all scored with part 3 on the same UA-DETRAC test split at 960 px: 11,268 images (2,426 sunny, 2,565 cloudy, 2,580 rainy, 3,697 night). The models are the stock YOLO26 family (n / s / m / L), YOLO26-L with a DINOv3 ViT backbone, and YOLO26-L and YOLO26-S with a DINOv3-ConvNeXt backbone.
+
+### Summary
+
+- **Best model: YOLO26-S + DINOv3-ConvNeXt.** It scores mAP50-95 **0.562** and AP70-agnostic **0.805** at **26.7 ms/img**. That matches YOLO26-L + DINOv3-ConvNeXt (0.561) while running 3.8 ms faster, and beats stock YOLO26-L (0.442) by 12 points.
+- **The backbone matters far more than the detector size.** Scaling the stock model from n to L adds 3.3 points of mAP50-95 for about 9× the inference time. Swapping the DINOv3-ConvNeXt backbone into s adds 13.3 points for about 2× the time. With the ConvNeXt backbone, S and L score the same, so the backbone accounts for most of the cost and all of the gain.
+- **The bottleneck is classification, not localization.** For the stock models, class-agnostic AP50-95 stays between 0.588 and 0.601 at every size, but the class-aware score is 15–18 points lower, mostly from car ↔ van confusion. The ConvNeXt backbone cuts that gap to about 8 points.
+- **The ConvNeXt backbone handles bad weather far better.** For stock models, night and rain are the weakest conditions (0.33–0.41 mAP50-95), and a bigger model doesn't fix them. Both ConvNeXt models score 0.54–0.55 at night and in rain.
+- **The DINOv3 ViT backbone gives no overall gain.** It improves night results a lot (+14.5 points over stock L) but loses ground in sunny, cloudy and rainy conditions.
+
+![Accuracy vs. speed](detrac_results/figures/speed_vs_accuracy.png)
+
+### Overall (class-aware)
+
+| Model | mAP50 | mAP70 | mAP50-95 | AP70-agn | Precision | Recall | Inference (ms/img) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| YOLO26-n | 0.588 | 0.515 | 0.409 | 0.745 | 0.711 | 0.527 | **4.8** |
+| YOLO26-s | 0.597 | 0.534 | 0.429 | 0.744 | 0.707 | 0.583 | 13.2 |
+| YOLO26-m | 0.588 | 0.529 | 0.424 | 0.752 | 0.720 | 0.564 | 35.4 |
+| YOLO26-L | 0.608 | 0.553 | 0.442 | 0.752 | 0.736 | 0.596 | 44.4 |
+| YOLO26-L + DINOv3 | 0.637 | 0.560 | 0.444 | 0.750 | 0.713 | 0.595 | 45.2 |
+| YOLO26-L + DINOv3-ConvNeXt | 0.758 | 0.697 | 0.561 | 0.797 | 0.775 | **0.730** | 30.5 |
+| **YOLO26-S + DINOv3-ConvNeXt** | **0.767** | **0.700** | **0.562** | **0.805** | **0.876** | 0.710 | 26.7 |
+
+AP70-agn (class-agnostic AP@0.7) follows the official DETRAC protocol, so use it when comparing with published results.
+
+### Detection vs. classification
+
+| Model | AP50-95 (agnostic) | mAP50-95 (class-aware) | Gap (pts) |
+|---|---:|---:|---:|
+| YOLO26-n | 0.588 | 0.409 | 17.9 |
+| YOLO26-s | 0.592 | 0.429 | 16.3 |
+| YOLO26-m | 0.601 | 0.424 | 17.6 |
+| YOLO26-L | 0.598 | 0.442 | 15.6 |
+| YOLO26-L + DINOv3 | 0.595 | 0.444 | 15.1 |
+| YOLO26-L + DINOv3-ConvNeXt | 0.642 | 0.561 | **8.1** |
+| YOLO26-S + DINOv3-ConvNeXt | **0.645** | **0.562** | 8.3 |
+
+"Agnostic" counts every box as just "vehicle". The gap is how much accuracy the model loses by assigning the wrong vehicle class.
+
+### mAP50-95 by weather
+
+| Model | Sunny | Cloudy | Rainy | Night | Sunny − worst (pts) |
+|---|---:|---:|---:|---:|---:|
+| YOLO26-n | 0.588 | 0.470 | 0.367 | 0.339 | 24.9 |
+| YOLO26-s | 0.633 | 0.459 | 0.386 | 0.372 | 26.1 |
+| YOLO26-m | 0.628 | 0.494 | 0.366 | 0.382 | 26.2 |
+| YOLO26-L | 0.629 | 0.524 | 0.411 | 0.329 | 30.0 |
+| YOLO26-L + DINOv3 | 0.607 | 0.499 | 0.381 | 0.474 | 22.6 |
+| YOLO26-L + DINOv3-ConvNeXt | 0.667 | **0.564** | **0.547** | 0.545 | **12.2** |
+| YOLO26-S + DINOv3-ConvNeXt | **0.678** | 0.540 | 0.536 | **0.554** | 14.2 |
+
+### Caveats
+
+- **One training run per model, with no repeated seeds.** Differences of 1–2 points (s vs. m, L vs. L + DINOv3, S-ConvNeXt vs. L-ConvNeXt) are within likely run-to-run noise. The ConvNeXt gain of about 12 points is far outside that range.
+- **Inference time** is `evaluate.py`'s `ms/img`, which measures model forward time only, at the eval batch size. Compare models on speed only if they were timed on the same GPU, with the same precision, batch size and image size. For deployment latency (preprocessing, NMS, TensorRT/ONNX), use part 4.
+- **YOLO26-s timing:** the overall figure (13.2 ms) doesn't match its per-weather times (14.5–14.6 ms). Re-time it before relying on that number.
+- Precision and recall are measured at a single operating point (the Ultralytics default). mAP doesn't depend on a threshold and is the main metric.
+
+### Next steps
+
+- **Benchmark all seven models in one part 4 run** (same machine, TensorRT FP16) to confirm the speed ranking.
+- **Try a smaller ConvNeXt backbone.** The S and L detectors score the same, so most of the remaining latency is in the backbone.
+- **Distillation:** distilling L-ConvNeXt into S-ConvNeXt is unlikely to help, since they already score the same. The interesting experiment is distilling a ConvNeXt teacher into the stock `yolo26s` (13 ms), if the teacher meets the requirements in [part 5](#knowledge-distillation-part-5).
 
 ## Setup
 
@@ -153,7 +222,7 @@ python distill.py --teacher <teacher>.pt --name s_distilled --resume  # continue
   1. be an Ultralytics `.pt` with a **YOLO26** Detect head (YOLOv8 / YOLO11 teachers aren't supported);
   2. output features at the **same strides (8 / 16 / 32)** as the student;
   3. be trained on **UA-DETRAC with the same classes**.
-- **DINOv3-backbone teacher** (e.g. YOLO26-L with a DINOv3 ViT backbone): works only if it's built as an Ultralytics YOLO26 model meeting the rules above. DEIMv2 or other non-Ultralytics detectors need custom distillation code (e.g. pseudo-labels). Check that the teacher actually beats yolo26l/x on part 3 (agnostic AP70, especially night / rainy) before using it, and check the DINOv3 licence before commercial use.
+- **DINOv3-backbone teacher** (e.g. YOLO26-L with a DINOv3 ViT backbone): works only if it's built as an Ultralytics YOLO26 model meeting the rules above. DEIMv2 or other non-Ultralytics detectors need custom distillation code (e.g. pseudo-labels). Check that the teacher actually beats yolo26l/x on part 3 (agnostic AP70, especially night / rainy) before using it, and check the DINOv3 licence before commercial use. In the [results](#results), the DINOv3 ViT variant did **not** beat yolo26l (0.444 vs. 0.442 mAP50-95), while the DINOv3-ConvNeXt variants did by about 12 points. That makes a ConvNeXt model the teacher to try.
 - Use `--check` on any new teacher first: if it trains and `dis_loss` is non-zero, the pair works.
 - Suggested comparison, all evaluated with part 3 and kept in `eval/<name>/summary.csv`:
 
@@ -163,6 +232,7 @@ python distill.py --teacher <teacher>.pt --name s_distilled --resume  # continue
   | s ← m | `distill.py --teacher <m>.pt --name s_from_m` |
   | s ← l | `distill.py --teacher <l>.pt --name s_from_l` |
   | s ← DINOv3-L | `distill.py --teacher <dinov3>.pt --name s_from_dinov3` |
+  | s ← DINOv3-ConvNeXt | `distill.py --teacher <dinov3-convnext>.pt --name s_from_convnext` |
 
   Then tune `--dis` on the best pair, and check the winner's speed is unchanged with part 4.
 
